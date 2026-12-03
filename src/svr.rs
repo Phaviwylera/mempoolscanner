@@ -30,7 +30,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Selector of `forward(address,bytes)` — the SVR forwarder entrypoint. The
 /// ticket specifies `0x6fadcf72`; [`forward_selector_matches_abi`] asserts this
@@ -354,10 +354,11 @@ pub async fn handle_svr_candidate(
     }
 }
 
-/// Log every `forward()`-selector sighting in a hint (rare across the stream),
-/// whether or not its feed is allowlisted or decoding succeeds. This is the key
-/// validation diagnostic: it shows the real SVR update the moment it appears and
-/// whether its decoded feed matches `SVR_FEEDS`.
+/// Log `forward()`-selector sightings in a hint. A sighting that decodes as a
+/// real SVR `transmitSecondary()` update logs at INFO (the key validation
+/// diagnostic: it shows the update the moment it appears and whether its feed
+/// matches `SVR_FEEDS`). A sighting whose selector merely collides with an
+/// unrelated contract's `forward()` logs at DEBUG — expected, high-volume noise.
 fn log_forward_sightings(frame: &str, feeds: &HashSet<Address>) {
     let Some(data) = frame
         .lines()
@@ -384,7 +385,12 @@ fn log_forward_sightings(frame: &str, feeds: &HashSet<Address>) {
                 allowlisted = feed_is_allowed(feeds, u.feed),
                 "SVR forward() hint seen"
             ),
-            Err(e) => info!(hint_tx = %hint.hash, "SVR forward() hint seen but decode failed: {e}"),
+            // The 4-byte `forward()` selector is not unique to SVR, so most
+            // sightings are unrelated contracts' `forward()` calls that do not
+            // wrap `transmitSecondary()`. That is expected noise, not a problem
+            // — keep it at DEBUG so the journal stays clean; a genuine SVR
+            // update still decodes and logs at INFO above.
+            Err(e) => debug!(hint_tx = %hint.hash, "SVR forward() hint seen but decode failed: {e}"),
         }
     }
 }
