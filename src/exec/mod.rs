@@ -274,6 +274,11 @@ async fn executable_opportunity(
         debt_to_cover,
         swap_fee,
         cfg.min_profit_wei,
+        // Default collateral-exit route: contract's built-in Uniswap V3 single-hop.
+        // Exotic collateral (sUSDe etc.) overrides these with a vetted router +
+        // pre-built swap calldata; this live keeper path uses the plain route.
+        Address::ZERO,
+        Bytes::new(),
     );
 
     let provider = ProviderBuilder::new()
