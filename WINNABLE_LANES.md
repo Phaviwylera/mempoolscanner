@@ -40,15 +40,19 @@ liquidations, so an SVR-only live instance is **config-only**:
 
 ## Lane 2 — L2 port (Base / Arbitrum)  (biggest reward; GATED on on-chain spend)
 
-Thin competition, cheap gas, sequencer-ordered (no gas war). Real work:
+Thin competition, cheap gas, sequencer-ordered (no gas war). Status:
 
-1. **Deploy `AaveV3Liquidator` on the L2** — irreversible, costs gas. **GATE: needs explicit go + a funded signer on that chain.**
-2. Aave V3 L2 pool/oracle/data-provider addresses → config (see address wiring below).
-3. `src/exec/broadcast.rs` currently ignores `chain_id` (`let _ = chain_id;`) and
-   assumes Flashbots (mainnet-only). Add a **direct-sequencer submission path**
-   for L2 (public RPC `eth_sendRawTransaction`, no bundle relay).
-4. Flash-loan source on the L2 (Aave V3 L2 flash loans; confirm premium bps).
-5. `mp-l2.service` + `/l2` dashboard tab.
+1. ✅ **Per-chain Aave addresses** — `keeper.rs`/`liquidation.rs` consts are now
+   env-backed (`AAVE_POOL`/`AAVE_ORACLE`/`AAVE_DATA_PROVIDER`/`WRAPPED_NATIVE` via
+   `config::env_addr`), mainnet values as defaults. (commit on this branch)
+2. ✅ **Direct-sequencer broadcast** — `broadcast.rs` branches on `chain_id`: L2
+   submits via `eth_sendRawTransaction` (no relay/bundle); mainnet unchanged
+   (private-relay-only). Compiles clean.
+3. ⏳ Confirm Base/Arbitrum Aave addresses in `deploy/lanes/l2-base.env.example`
+   (placeholders there now) + flash-loan premium bps for the chain.
+4. ❌ **GATE: deploy `AaveV3Liquidator` on the L2** — irreversible, costs gas,
+   needs a funded signer on that chain. Set `EXEC_LIQUIDATOR_ADDRESS` after.
+5. ⏳ `mp-l2.service` (unit staged) + `/l2` dashboard on port :8082.
 
 ## Lane 3 — Exotic collateral  (medium; mainnet, no new infra)
 
