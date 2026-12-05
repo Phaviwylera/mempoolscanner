@@ -27,7 +27,7 @@
 //!      allowlisted on the liquidator once via `setSwapRouter(router, true)`.
 
 use alloy::primitives::{Address, Bytes, U256};
-use alloy::providers::ProviderBuilder;
+use alloy::providers::{Provider, ProviderBuilder};
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use tracing::{info, warn};
@@ -169,21 +169,23 @@ pub async fn build_exotic_swap(
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "https://api.0x.org".to_string());
-    let url = format!("{base}/swap/allowance-holder/quote");
+    // Build the query string inline (all values are URL-safe: hex addresses +
+    // decimal integers), avoiding reqwest's optional `query` helper.
+    let url = format!(
+        "{base}/swap/allowance-holder/quote\
+         ?chainId={chain_id}\
+         &sellToken={collateral:#x}\
+         &buyToken={debt_asset:#x}\
+         &sellAmount={sell_amount}\
+         &taker={taker:#x}\
+         &slippageBps={slippage_bps}"
+    );
     let client = reqwest::Client::builder().use_rustls_tls().build()?;
     let resp = client
         .get(&url)
         .header("0x-api-key", api_key)
         .header("0x-version", "v2")
         .header("accept", "application/json")
-        .query(&[
-            ("chainId", chain_id.to_string()),
-            ("sellToken", format!("{collateral:#x}")),
-            ("buyToken", format!("{debt_asset:#x}")),
-            ("sellAmount", sell_amount.to_string()),
-            ("taker", format!("{taker:#x}")),
-            ("slippageBps", slippage_bps.to_string()),
-        ])
         .timeout(std::time::Duration::from_secs(6))
         .send()
         .await
