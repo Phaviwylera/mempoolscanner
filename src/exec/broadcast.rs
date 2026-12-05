@@ -81,7 +81,10 @@ pub async fn broadcast_and_confirm(
             }
         }
     } else {
-        provider
+        // Awaiting the call submits the tx (eth_sendRawTransaction) and returns
+        // once the sequencer accepts it. We poll the receipt by hash below, so
+        // the returned watcher is intentionally dropped.
+        let _pending = provider
             .send_raw_transaction(encoded_tx)
             .await
             .map_err(|e| anyhow!("l2 send_raw_transaction (chain {chain_id}): {e}"))?;
