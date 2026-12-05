@@ -1,5 +1,6 @@
 //! Runtime configuration loaded from `.env` and environment variables.
 
+use alloy::primitives::Address;
 use anyhow::Result;
 use std::env;
 use std::path::PathBuf;
@@ -131,6 +132,25 @@ fn ws_to_http(ws: &str) -> Option<String> {
     } else {
         ws.strip_prefix("ws://")
             .map(|rest| format!("http://{rest}"))
+    }
+}
+
+/// Resolve a chain-specific contract address from `name` in the environment,
+/// falling back to `default` (the Ethereum-mainnet value) when unset or
+/// unparseable. This is what makes the keeper multi-chain: an L2 lane sets
+/// `AAVE_POOL` / `AAVE_ORACLE` / `AAVE_DATA_PROVIDER` / `WRAPPED_NATIVE` for its
+/// chain; mainnet leaves them unset and gets the baked-in defaults unchanged.
+pub fn env_addr(name: &str, default: Address) -> Address {
+    let raw = read_trimmed(name);
+    if raw.is_empty() {
+        return default;
+    }
+    match raw.parse::<Address>() {
+        Ok(a) => a,
+        Err(_) => {
+            warn!("Ignoring invalid {name}={raw:?}; using default {default:#x}");
+            default
+        }
     }
 }
 

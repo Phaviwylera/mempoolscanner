@@ -16,11 +16,16 @@ use std::time::Duration;
 use tracing::{info, warn};
 use url::Url;
 
-/// Send a signed transaction to a private relay and wait for confirmations.
+/// Submit a signed transaction and wait for confirmations.
 ///
-/// Primary path: Flashbots Protect / MEV-Share `eth_sendBundle` with
-/// `with_auth(signer)`. Secondary path: fan-out to each configured builder
-/// relay. Returns `(Skipped("no_private_relay"), None)` when no relay is set.
+/// Mainnet (`chain_id == 1`): private relay only — Flashbots Protect / MEV-Share
+/// `eth_sendBundle` with `with_auth(signer)`, else fan-out to each configured
+/// builder relay; `(Skipped("no_private_relay"), None)` when no relay is set.
+/// The public mempool is never used on mainnet.
+///
+/// L2 / non-mainnet chains: no relay market exists and ordering is
+/// sequencer-FIFO, so the tx is sent directly via `eth_sendRawTransaction` to the
+/// chain's RPC (no bundle, so the bundle hash is `None`).
 ///
 /// Returns the terminal [`ExecOutcome`] plus the Flashbots bundle hash (when a
 /// bundle was actually submitted) for the audit log.
@@ -35,7 +40,6 @@ pub async fn broadcast_and_confirm(
     builder_relays: &[Url],
     confirmations: u64,
 ) -> Result<(ExecOutcome, Option<B256>)> {
-    let _ = chain_id;
     let provider = ProviderBuilder::new()
         .connect(rpc_url)
         .await
@@ -45,28 +49,44 @@ pub async fn broadcast_and_confirm(
         .get_block_number()
         .await
         .map_err(|e| anyhow!("block number: {e}"))?;
-    let target_block = latest.saturating_add(1);
 
-    let bundle_hash = send_bundle_private(
-        &provider,
-        signer,
-        encoded_tx,
-        target_block,
-        flashbots_relay,
-        builder_relays,
-    )
-    .await?;
-
-    let bundle_hash = match bundle_hash {
-        Some(h) => h,
-        None => {
-            return Ok((
-                ExecOutcome::Skipped {
-                    reason: "no_private_relay".to_string(),
-                },
-                None,
-            ))
+    // Submission path is chain-dependent:
+    //   * Mainnet (chain_id == 1): private relay ONLY. We never touch the public
+    //     mempool — a mainnet liquidation must go through Flashbots / a builder
+    //     relay or be skipped, or it gets front-run. No relay ⇒ Skipped.
+    //   * L2 / any non-mainnet chain: there is no builder/relay market and order
+    //     is sequencer-FIFO, so the correct (and only) path is a direct
+    //     eth_sendRawTransaction to the chain's own RPC (the sequencer). There is
+    //     no bundle, hence no bundle hash.
+    let bundle_hash: Option<B256> = if chain_id == 1 {
+        let target_block = latest.saturating_add(1);
+        match send_bundle_private(
+            &provider,
+            signer,
+            encoded_tx,
+            target_block,
+            flashbots_relay,
+            builder_relays,
+        )
+        .await?
+        {
+            Some(h) => Some(h),
+            None => {
+                return Ok((
+                    ExecOutcome::Skipped {
+                        reason: "no_private_relay".to_string(),
+                    },
+                    None,
+                ))
+            }
         }
+    } else {
+        provider
+            .send_raw_transaction(encoded_tx)
+            .await
+            .map_err(|e| anyhow!("l2 send_raw_transaction (chain {chain_id}): {e}"))?;
+        info!("L2 tx submitted to sequencer: {tx_hash:#x} (chain_id={chain_id})");
+        None
     };
 
     // Wait for `confirmations` blocks by polling the transaction receipt.
@@ -80,9 +100,9 @@ pub async fn broadcast_and_confirm(
             if let Some(block) = receipt.block_number {
                 if block >= mined_block.saturating_add(confirmations) {
                     if receipt.status() {
-                        return Ok((ExecOutcome::Confirmed { tx_hash, block }, Some(bundle_hash)));
+                        return Ok((ExecOutcome::Confirmed { tx_hash, block }, bundle_hash));
                     } else {
-                        return Ok((ExecOutcome::Reverted { tx_hash, block }, Some(bundle_hash)));
+                        return Ok((ExecOutcome::Reverted { tx_hash, block }, bundle_hash));
                     }
                 }
             }

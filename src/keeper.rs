@@ -12,12 +12,15 @@ use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use anyhow::Result;
 use futures_util::{stream, StreamExt};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-// Aave V3 Ethereum Mainnet Pool address.
-pub const AAVE_V3_POOL: Address = address!("87870bca3f3fd6335c3f4ce8392d69350b4fa4e2");
+// Aave V3 Pool address. Defaults to Ethereum Mainnet; an L2 lane overrides it
+// via the `AAVE_POOL` env var (see config::env_addr).
+pub static AAVE_V3_POOL: LazyLock<Address> = LazyLock::new(|| {
+    crate::config::env_addr("AAVE_POOL", address!("87870bca3f3fd6335c3f4ce8392d69350b4fa4e2"))
+});
 
 // Aave V3 Ethereum Mainnet `AaveProtocolDataProvider`.
 //
@@ -29,11 +32,18 @@ pub const AAVE_V3_POOL: Address = address!("87870bca3f3fd6335c3f4ce8392d69350b4f
 // *actual* current aToken/debt balances in asset units — no scaled-balance or
 // liquidity-index math required, which is why it is preferred here over the
 // UI data provider's scaled values.
-pub const AAVE_PROTOCOL_DATA_PROVIDER: Address =
-    address!("0a16f2fcc0d44fae41cc54e079281d84a363becd");
+pub static AAVE_PROTOCOL_DATA_PROVIDER: LazyLock<Address> = LazyLock::new(|| {
+    crate::config::env_addr(
+        "AAVE_DATA_PROVIDER",
+        address!("0a16f2fcc0d44fae41cc54e079281d84a363becd"),
+    )
+});
 
-// Aave V3 Ethereum Mainnet Price Oracle (`IAaveOracle`, 8-decimal USD base).
-pub const AAVE_V3_ORACLE: Address = address!("54586be62e3c3580375ae3723c145253060ca0c2");
+// Aave V3 Price Oracle (`IAaveOracle`, 8-decimal USD base). Defaults to mainnet;
+// an L2 lane overrides via `AAVE_ORACLE`.
+pub static AAVE_V3_ORACLE: LazyLock<Address> = LazyLock::new(|| {
+    crate::config::env_addr("AAVE_ORACLE", address!("54586be62e3c3580375ae3723c145253060ca0c2"))
+});
 
 // Aave V3 governance flash-loan premium: 5 bps (0.05%).
 pub const FLASHLOAN_PREMIUM_BPS: u64 = 5;
@@ -291,7 +301,7 @@ impl Keeper {
             return Ok(cached.clone());
         }
 
-        let dp = IProtocolDataProvider::new(AAVE_PROTOCOL_DATA_PROVIDER, &self.provider);
+        let dp = IProtocolDataProvider::new(*AAVE_PROTOCOL_DATA_PROVIDER, &self.provider);
         // Retry a rate-limited/transient failure: this is the first call in the
         // resolution chain, so a 429 here fails the whole build-tx with the
         // misleading "could not resolve a collateral+debt pair". `&dp` is Copy,
@@ -343,8 +353,8 @@ impl Keeper {
             }
         };
 
-        let oracle = IAaveOracle::new(AAVE_V3_ORACLE, &self.provider);
-        let dp = IProtocolDataProvider::new(AAVE_PROTOCOL_DATA_PROVIDER, &self.provider);
+        let oracle = IAaveOracle::new(*AAVE_V3_ORACLE, &self.provider);
+        let dp = IProtocolDataProvider::new(*AAVE_PROTOCOL_DATA_PROVIDER, &self.provider);
 
         // Per reserve: actual balances + oracle price, concurrently.
         let rows: Vec<(ReserveMeta, U256, U256, bool, U256)> = stream::iter(reserves)
@@ -440,8 +450,8 @@ impl Keeper {
                 return Vec::new();
             }
         };
-        let dp = IProtocolDataProvider::new(AAVE_PROTOCOL_DATA_PROVIDER, &self.provider);
-        let oracle = IAaveOracle::new(AAVE_V3_ORACLE, &self.provider);
+        let dp = IProtocolDataProvider::new(*AAVE_PROTOCOL_DATA_PROVIDER, &self.provider);
+        let oracle = IAaveOracle::new(*AAVE_V3_ORACLE, &self.provider);
 
         // Lower concurrency + per-reserve retries: a flaky/rate-limited RPC was
         // silently dropping collaterals (`.ok()?`), leaving the mock-hf override
@@ -519,7 +529,7 @@ impl Keeper {
 
     /// Call Aave V3 Pool.getUserAccountData for a borrower.
     async fn get_user_account_data(&self, user: Address) -> Result<UserAccountData> {
-        let pool = IPool::new(AAVE_V3_POOL, &self.provider);
+        let pool = IPool::new(*AAVE_V3_POOL, &self.provider);
         // Retry transient/rate-limited failures: poll_borrowers calls this once
         // per tracked borrower, so an un-retried 429 during a poll silently skips
         // that borrower for the whole cycle — a missed liquidation window.
@@ -568,7 +578,7 @@ impl Keeper {
             id: format!("{borrower:#x}"),
             chain_id: 1,
             category: "liquidate".to_string(),
-            to: AAVE_V3_POOL,
+            to: *AAVE_V3_POOL,
             from: self.operator_address.unwrap_or(Address::ZERO),
             value: U256::ZERO,
             gas_limit: FLASH_LIQ_GAS_UNITS,

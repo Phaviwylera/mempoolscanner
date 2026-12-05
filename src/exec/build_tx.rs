@@ -164,7 +164,7 @@ pub async fn compute_mock_hf_overrides(
         for round in 0..6u32 {
             let ovs = build(factor_ppm);
             match simulate_raw_call_with_overrides(
-                backend.clone(), block, ts, ovs.clone(), user, crate::keeper::AAVE_V3_POOL, data.clone(), U256::ZERO, 3_000_000,
+                backend.clone(), block, ts, ovs.clone(), user, *crate::keeper::AAVE_V3_POOL, data.clone(), U256::ZERO, 3_000_000,
             )
             .await
             {

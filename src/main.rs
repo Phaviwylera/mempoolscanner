@@ -608,7 +608,7 @@ async fn run_debug_mock_hf(target: &str, mock_hf: f64) -> Result<()> {
         d.extend_from_slice(&[0u8; 12]);
         d.extend_from_slice(asset.as_slice());
         match mempool_scanner::exec::simulate_raw_call_with_overrides(
-            backend.clone(), block, block_ts, Vec::new(), user, AAVE_V3_ORACLE, alloy::primitives::Bytes::from(d), U256::ZERO, 2_000_000,
+            backend.clone(), block, block_ts, Vec::new(), user, *AAVE_V3_ORACLE, alloy::primitives::Bytes::from(d), U256::ZERO, 2_000_000,
         ).await {
             Ok(s) if s.success => println!("  {name:6} ok   price {}", U256::from_be_slice(&s.output[..32.min(s.output.len())])),
             Ok(s) => println!("  {name:6} FAIL {}", s.failure.as_deref().unwrap_or("?")),
@@ -627,7 +627,7 @@ async fn run_debug_mock_hf(target: &str, mock_hf: f64) -> Result<()> {
         block_ts,
         overrides,
         user,
-        AAVE_V3_POOL,
+        *AAVE_V3_POOL,
         Bytes::from(data),
         U256::ZERO,
         3_000_000,

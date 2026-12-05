@@ -30,18 +30,26 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
 
-/// Aave V3 Ethereum Mainnet Pool proxy (`IPool`).
-pub const AAVE_V3_POOL: Address = address!("87870bca3f3fd6335c3f4ce8392d69350b4fa4e2");
+/// Aave V3 Pool proxy (`IPool`). Defaults to mainnet; L2 lane overrides via `AAVE_POOL`.
+pub static AAVE_V3_POOL: LazyLock<Address> = LazyLock::new(|| {
+    crate::config::env_addr("AAVE_POOL", address!("87870bca3f3fd6335c3f4ce8392d69350b4fa4e2"))
+});
 
-/// Aave V3 Ethereum Mainnet Price Oracle (`IAaveOracle`, 8-decimal USD base).
-pub const AAVE_V3_ORACLE: Address = address!("54586be62e3c3580375ae3723c145253060ca0c2");
+/// Aave V3 Price Oracle (`IAaveOracle`, 8-decimal USD base). Defaults to mainnet;
+/// L2 lane overrides via `AAVE_ORACLE`.
+pub static AAVE_V3_ORACLE: LazyLock<Address> = LazyLock::new(|| {
+    crate::config::env_addr("AAVE_ORACLE", address!("54586be62e3c3580375ae3723c145253060ca0c2"))
+});
 
-/// Canonical Wrapped Ether on Ethereum Mainnet.
-pub const WETH_MAINNET: Address = address!("c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2");
+/// Canonical wrapped-native token (WETH on mainnet). Defaults to mainnet WETH;
+/// L2 lane overrides via `WRAPPED_NATIVE` (e.g. Base/Arbitrum WETH).
+pub static WETH_MAINNET: LazyLock<Address> = LazyLock::new(|| {
+    crate::config::env_addr("WRAPPED_NATIVE", address!("c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"))
+});
 
 /// Synthetic read-only caller for `revm` view calls.
 const LIQ_VIEW_CALLER: Address = address!("0000000000000000000000000000000000aaee03");
@@ -199,7 +207,7 @@ struct DiscoveredBorrowerMeta {
 
 pub fn asset_symbol_and_decimals(asset: Address) -> (&'static str, u8, bool) {
     // Returns (symbol, decimals, is_usd_pegged)
-    if asset == WETH_MAINNET {
+    if asset == *WETH_MAINNET {
         ("WETH", 18, false)
     } else if asset == address!("7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0") {
         ("wstETH", 18, false)
@@ -495,10 +503,10 @@ pub async fn verify_account_in_revm(
 
 async fn fetch_oracle_eth_usd(provider: &DynProvider) -> Option<f64> {
     let call = aave_abi::getAssetPriceCall {
-        asset: WETH_MAINNET,
+        asset: *WETH_MAINNET,
     };
     let req = TransactionRequest::default()
-        .with_to(AAVE_V3_ORACLE)
+        .with_to(*AAVE_V3_ORACLE)
         .with_call(&call);
     let raw = tokio::time::timeout(Duration::from_secs(4), provider.call(req))
         .await
@@ -519,7 +527,7 @@ async fn fetch_oracle_eth_usd(provider: &DynProvider) -> Option<f64> {
 async fn fetch_user_account_rpc(provider: &DynProvider, user: Address) -> Option<DecodedAccountData> {
     let call = aave_abi::getUserAccountDataCall { user };
     let req = TransactionRequest::default()
-        .with_to(AAVE_V3_POOL)
+        .with_to(*AAVE_V3_POOL)
         .with_call(&call);
     // Retry transient 429s: on a rate limit this otherwise returns None, silently
     // dropping the borrower from discovery (why the monitor sometimes found far
@@ -554,7 +562,7 @@ async fn fetch_pool_logs_resilient(
         aave_abi::LiquidationCall::SIGNATURE_HASH,
     ];
     let filter = Filter::new()
-        .address(AAVE_V3_POOL)
+        .address(*AAVE_V3_POOL)
         .from_block(BlockNumberOrTag::Number(from_block))
         .to_block(BlockNumberOrTag::Number(to_block))
         .event_signature(sigs.clone());
@@ -573,7 +581,7 @@ async fn fetch_pool_logs_resilient(
                 while cur <= to_block {
                     let end = (cur + 149).min(to_block);
                     let sub_filter = Filter::new()
-                        .address(AAVE_V3_POOL)
+                        .address(*AAVE_V3_POOL)
                         .from_block(BlockNumberOrTag::Number(cur))
                         .to_block(BlockNumberOrTag::Number(end))
                         .event_signature(sigs.clone());
@@ -822,7 +830,7 @@ async fn evaluate_tracked_positions(
         if should_verify {
             revm_checks += 1;
             if let Some((_, gas_used, sim_ms)) =
-                verify_account_in_revm(*addr, AAVE_V3_POOL, snap, backend.clone()).await
+                verify_account_in_revm(*addr, *AAVE_V3_POOL, snap, backend.clone()).await
             {
                 pos.revm_verified = true;
                 pos.revm_gas_used = gas_used;
@@ -879,8 +887,8 @@ pub async fn liquidation_watcher_loop(
     if !out_path.exists() {
         let initial = LiquidationSnapshot {
             protocol: "Aave V3 · Ethereum Mainnet".to_string(),
-            pool_address: format!("{AAVE_V3_POOL:#x}"),
-            oracle_address: format!("{AAVE_V3_ORACLE:#x}"),
+            pool_address: format!("{:#x}", *AAVE_V3_POOL),
+            oracle_address: format!("{:#x}", *AAVE_V3_ORACLE),
             head_block: 0,
             scanned_from_block: 0,
             scanned_blocks_total: 0,
@@ -939,8 +947,8 @@ pub async fn liquidation_watcher_loop(
 
             let snapshot = LiquidationSnapshot {
                 protocol: "Aave V3 · Ethereum Mainnet".to_string(),
-                pool_address: format!("{AAVE_V3_POOL:#x}"),
-                oracle_address: format!("{AAVE_V3_ORACLE:#x}"),
+                pool_address: format!("{:#x}", *AAVE_V3_POOL),
+                oracle_address: format!("{:#x}", *AAVE_V3_ORACLE),
                 head_block,
                 scanned_from_block,
                 scanned_blocks_total: head_block.saturating_sub(scanned_from_block) + 1,
@@ -1015,8 +1023,8 @@ pub async fn liquidation_watcher_loop(
 
         let snapshot = LiquidationSnapshot {
             protocol: "Aave V3 · Ethereum Mainnet".to_string(),
-            pool_address: format!("{AAVE_V3_POOL:#x}"),
-            oracle_address: format!("{AAVE_V3_ORACLE:#x}"),
+            pool_address: format!("{:#x}", *AAVE_V3_POOL),
+            oracle_address: format!("{:#x}", *AAVE_V3_ORACLE),
             head_block,
             scanned_from_block,
             scanned_blocks_total: head_block.saturating_sub(scanned_from_block) + 1,
