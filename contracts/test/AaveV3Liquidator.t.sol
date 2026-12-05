@@ -94,7 +94,9 @@ contract AaveV3LiquidatorTest is Test {
             USDC,
             DEBT_TO_COVER,
             POOL_FEE,
-            0 // minProfit: assert on the realised number instead
+            0, // minProfit: assert on the realised number instead
+            address(0), // swapRouter: empty -> contract's default Uniswap V3 route
+            "" // swapCalldata
         );
 
         uint256 ownerUsdcAfter = IERC20(USDC).balanceOf(address(this));
@@ -133,7 +135,9 @@ contract AaveV3LiquidatorTest is Test {
             USDC,
             DEBT_TO_COVER,
             POOL_FEE,
-            1_000_000 * 1e6 // 1M USDC of profit is not happening
+            1_000_000 * 1e6, // 1M USDC of profit is not happening
+            address(0),
+            ""
         );
     }
 
@@ -142,7 +146,7 @@ contract AaveV3LiquidatorTest is Test {
     function test_executeLiquidation_revertsForNonExecutor() public {
         vm.prank(address(0x5555));
         vm.expectRevert("NOT_EXECUTOR");
-        liquidator.executeLiquidation(TARGET, WETH, USDC, DEBT_TO_COVER, POOL_FEE, 0);
+        liquidator.executeLiquidation(TARGET, WETH, USDC, DEBT_TO_COVER, POOL_FEE, 0, address(0), "");
     }
 
     function test_executeOperation_revertsForNonPool() public {
