@@ -56,11 +56,20 @@ Thin competition, cheap gas, sequencer-ordered (no gas war). Status:
 
 ## Lane 3 — Exotic collateral  (medium; mainnet, no new infra)
 
-Edge = swap-routing coverage on collateral the pro bots skip, not speed.
-Resume `feat/exotic-collateral-swap` (sUSDe). Won by being able to unwind
-collateral others can't. `mp-exotic.service` + `/exotic` dashboard tab (or a
-filtered view of the mainnet keeper running live only on exotic-collateral
-positions).
+Edge = swap-routing coverage on collateral the pro bots skip, not speed. Status:
+
+1. ✅ **Contract** — 8-arg swap-adapter `AaveV3Liquidator` deployed mainnet at
+   `0x0698DB8D455D1F5b8f371a0095464553ec97e2Ca` (verified on-chain).
+2. ✅ **Swap-calldata generation** — `src/exec/swap.rs` fetches a collateral→debt
+   route from the 0x Swap API (v2 allowance-holder) for collateral in
+   `EXOTIC_COLLATERAL`; oracle-priced sell amount with a haircut; fails safe to
+   the Uni V3 route. Compiles clean.
+3. ⏳ To fire: `EXOTIC_COLLATERAL` + `ZEROX_API_KEY` set, and **one-time**
+   `setSwapRouter(<0x AllowanceHolder>, true)` on the liquidator (owner 0xE475…).
+4. ⏳ Stand up `mp-exotic.service` (unit staged) + `/exotic` dashboard on :8083.
+
+Safety: the mainnet live path gates on the Flashbots zero-revert sim, so a
+mis-sized/stale quote is skipped pre-broadcast — never lost gas or funds.
 
 ## Address wiring (to confirm during build)
 
