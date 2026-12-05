@@ -1,0 +1,26 @@
+# SVR / OEV back-running lane — LIVE, isolated from mempolscan.service.
+# Install: place in /etc/systemd/system/, create /opt/mp-svr with its own .env
+# (see deploy/lanes/svr.env.example) + logs/, then `systemctl enable --now mp-svr`.
+# Reuses the binary built by the mainnet deploy; does NOT touch /opt/mempoolscanner.
+[Unit]
+Description=Aave keeper — SVR/OEV back-run lane (live, MEV-Share bundles)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mempolscan
+Group=mempolscan
+WorkingDirectory=/opt/mp-svr
+EnvironmentFile=-/opt/mp-svr/.env
+ExecStart=/opt/mempoolscanner/bin/mempool-scanner
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/mp-svr/logs
+
+[Install]
+WantedBy=multi-user.target

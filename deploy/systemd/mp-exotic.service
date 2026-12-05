@@ -1,0 +1,25 @@
+# Exotic-collateral lane (mainnet) — LIVE, isolated. Depends on the
+# feat/exotic-collateral-swap routing. Runs live scoped to exotic collateral
+# (positions the pro bots skip). Install mirrors mp-svr.service.
+[Unit]
+Description=Aave keeper — exotic-collateral liquidation lane (live, mainnet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mempolscan
+Group=mempolscan
+WorkingDirectory=/opt/mp-exotic
+EnvironmentFile=-/opt/mp-exotic/.env
+ExecStart=/opt/mempoolscanner/bin/mempool-scanner
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/mp-exotic/logs
+
+[Install]
+WantedBy=multi-user.target
