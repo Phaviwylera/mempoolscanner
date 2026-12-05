@@ -28,7 +28,7 @@ use bytes::BytesMut;
 use alloy::providers::{Provider, ProviderBuilder};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
-use tracing::info;
+use tracing::{info, warn};
 use url::Url;
 
 mod broadcast;
@@ -36,6 +36,7 @@ mod build_tx;
 pub mod gas;
 mod sign;
 mod simulate;
+mod swap;
 
 pub use broadcast::broadcast_and_confirm;
 pub use broadcast::simulate_bundle;
@@ -267,6 +268,31 @@ async fn executable_opportunity(
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(DEFAULT_SWAP_FEE);
 
+    // Collateral-exit route. Exotic collateral (listed in EXOTIC_COLLATERAL,
+    // e.g. sUSDe) is routed through the 0x aggregator — a vetted router +
+    // pre-built swap calldata; plain collateral uses the contract's built-in
+    // Uniswap V3 single-hop (ZERO/empty). Any failure falls back to the default
+    // route, and on mainnet the Flashbots zero-revert sim skips a bad swap — so
+    // this never blocks a normal liquidation.
+    let (swap_router, swap_calldata) = match swap::build_exotic_swap(
+        cfg.rpc_url.as_str(),
+        *crate::keeper::AAVE_V3_ORACLE,
+        cfg.chain_id,
+        collateral,
+        debt_asset,
+        debt_to_cover,
+        liquidator,
+    )
+    .await
+    {
+        Ok(Some(route)) => route,
+        Ok(None) => (Address::ZERO, Bytes::new()),
+        Err(e) => {
+            warn!("exotic swap-calldata build failed ({e}); using default Uni V3 route");
+            (Address::ZERO, Bytes::new())
+        }
+    };
+
     let calldata = encode_execute_liquidation(
         borrower,
         collateral,
@@ -274,11 +300,8 @@ async fn executable_opportunity(
         debt_to_cover,
         swap_fee,
         cfg.min_profit_wei,
-        // Default collateral-exit route: contract's built-in Uniswap V3 single-hop.
-        // Exotic collateral (sUSDe etc.) overrides these with a vetted router +
-        // pre-built swap calldata; this live keeper path uses the plain route.
-        Address::ZERO,
-        Bytes::new(),
+        swap_router,
+        swap_calldata,
     );
 
     let provider = ProviderBuilder::new()
