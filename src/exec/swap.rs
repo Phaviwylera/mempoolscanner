@@ -136,6 +136,23 @@ alloy::sol! {
         function decimals() external view returns (uint8);
     }
 }
+alloy::sol! {
+    #[sol(rpc)]
+    interface IReserveConfig {
+        function getReserveConfigurationData(address asset) external view returns (
+            uint256 decimals,
+            uint256 ltv,
+            uint256 liquidationThreshold,
+            uint256 liquidationBonus,
+            uint256 reserveFactor,
+            bool usageAsCollateralEnabled,
+            bool borrowingEnabled,
+            bool stableBorrowRateEnabled,
+            bool isActive,
+            bool isFrozen
+        );
+    }
+}
 
 /// Collateral assets (comma-separated 0x addresses in `EXOTIC_COLLATERAL`) that
 /// must exit via the aggregator route instead of the contract's Uni V3 hop.
@@ -230,7 +247,36 @@ pub async fn build_exotic_swap(
         ));
     }
 
-    let bonus_bps = env_u64("EXOTIC_LIQ_BONUS_BPS", 500);
+    // Prefer Aave's real on-chain liquidation bonus for this collateral. The
+    // sell-amount must not exceed the collateral `liquidationCall` actually
+    // seizes; a flat guess that is too high makes the 0x quote oversell, so the
+    // Flashbots zero-revert sim reverts and the win is skipped. liquidationBonus
+    // is 1e4-based (e.g. 10750 = +7.5%); the premium in bps is value-10000.
+    // Falls back to EXOTIC_LIQ_BONUS_BPS only when the read fails or is unusable.
+    let dp = IReserveConfig::new(*crate::keeper::AAVE_PROTOCOL_DATA_PROVIDER, &provider);
+    let dp_ref = &dp;
+    let bonus_bps = match with_rpc_retry("getReserveConfigurationData", || async move {
+        dp_ref.getReserveConfigurationData(collateral).call().await
+    })
+    .await
+    {
+        Ok(cfg) => cfg
+            .liquidationBonus
+            .to_string()
+            .parse::<u64>()
+            .ok()
+            .and_then(|lb| lb.checked_sub(10_000))
+            .filter(|p| *p > 0)
+            .unwrap_or_else(|| {
+                warn!("exotic: on-chain liquidationBonus unusable for {collateral:#x}; using EXOTIC_LIQ_BONUS_BPS");
+                env_u64("EXOTIC_LIQ_BONUS_BPS", 500)
+            }),
+        Err(e) => {
+            warn!("exotic: liquidationBonus read failed ({e}); using EXOTIC_LIQ_BONUS_BPS");
+            env_u64("EXOTIC_LIQ_BONUS_BPS", 500)
+        }
+    };
+    info!("exotic: liquidation bonus for {collateral:#x} = {bonus_bps} bps (sell sizing)");
     let haircut_bps = env_u64("EXOTIC_SIZE_HAIRCUT_BPS", 200).min(9_000);
     let slippage_bps = env_u64("EXOTIC_SLIPPAGE_BPS", 100);
 
