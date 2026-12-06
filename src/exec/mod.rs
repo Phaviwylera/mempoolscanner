@@ -263,7 +263,7 @@ async fn executable_opportunity(
         .filter(|a| !a.is_zero())
         .ok_or_else(|| anyhow!("opportunity has no resolved debt amount"))?;
 
-    let swap_fee: u32 = std::env::var("BUILD_TX_SWAP_FEE")
+    let preferred_fee: u32 = std::env::var("BUILD_TX_SWAP_FEE")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(DEFAULT_SWAP_FEE);
@@ -291,6 +291,15 @@ async fn executable_opportunity(
             warn!("exotic swap-calldata build failed ({e}); using default Uni V3 route");
             (Address::ZERO, Bytes::new())
         }
+    };
+
+    // For the built-in Uni V3 route, auto-select a fee tier whose pool actually
+    // exists for this pair (a hardcoded tier with no pool reverts the swap). The
+    // 0x route (non-empty calldata) ignores swap_fee.
+    let swap_fee = if swap_calldata.is_empty() {
+        swap::pick_uniswap_v3_fee(cfg.rpc_url.as_str(), collateral, debt_asset, preferred_fee).await
+    } else {
+        preferred_fee
     };
 
     let calldata = encode_execute_liquidation(

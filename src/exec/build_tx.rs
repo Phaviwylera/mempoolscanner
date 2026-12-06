@@ -407,9 +407,25 @@ pub async fn build_signed_liquidation_tx(
         [0xb6, 0x29, 0xb0, 0xe4],
         [0x93, 0x0b, 0xb7, 0x71],
     ];
+    // Auto-select the Uniswap V3 fee tier that actually has a pool for this pair.
+    // The built-in swap route uses `swap_fee`; a hardcoded tier with no pool (e.g.
+    // WETH/GHO 0.3%) reverts the in-contract swap with no reason. Only relevant for
+    // the built-in route — an external 0x route (non-empty swap_calldata) ignores it.
+    let swap_fee = if inputs.swap_calldata.is_empty() {
+        super::swap::pick_uniswap_v3_fee(
+            &inputs.rpc_url,
+            inputs.collateral,
+            inputs.debt_asset,
+            inputs.swap_fee,
+        )
+        .await
+    } else {
+        inputs.swap_fee
+    };
+
     let mut debt_to_cover = inputs.debt_to_cover;
     let mut calldata = encode_execute_liquidation(
-        inputs.user, inputs.collateral, inputs.debt_asset, debt_to_cover, inputs.swap_fee, inputs.min_profit,
+        inputs.user, inputs.collateral, inputs.debt_asset, debt_to_cover, swap_fee, inputs.min_profit,
         inputs.swap_router, inputs.swap_calldata.clone(),
     );
     let mut sim;
@@ -440,7 +456,7 @@ pub async fn build_signed_liquidation_tx(
         reductions += 1;
         warn!("build-tx: debtToCover hit Aave dust rule; reducing to {debt_to_cover} (attempt {reductions})");
         calldata = encode_execute_liquidation(
-            inputs.user, inputs.collateral, inputs.debt_asset, debt_to_cover, inputs.swap_fee, inputs.min_profit,
+            inputs.user, inputs.collateral, inputs.debt_asset, debt_to_cover, swap_fee, inputs.min_profit,
             inputs.swap_router, inputs.swap_calldata.clone(),
         );
     }

@@ -26,13 +26,103 @@
 //!   3. The 0x AllowanceHolder router (the `transaction.to` 0x returns) must be
 //!      allowlisted on the liquidator once via `setSwapRouter(router, true)`.
 
-use alloy::primitives::{Address, Bytes, U256};
+use alloy::primitives::{address, aliases::U24, Address, Bytes, U256};
 use alloy::providers::{Provider, ProviderBuilder};
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use tracing::{info, warn};
 
 use crate::state::with_rpc_retry;
+
+/// Uniswap V3 factory (mainnet) and the canonical fee tiers, used to auto-select
+/// a tier whose pool actually exists for a given pair.
+const UNI_V3_FACTORY: Address = address!("1F98431c8aD98523631AE4a59f267346ea31F984");
+const UNI_V3_FEE_TIERS: [u32; 4] = [100, 500, 3000, 10000];
+
+alloy::sol! {
+    #[sol(rpc)]
+    interface IUniV3Factory {
+        function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address pool);
+    }
+}
+alloy::sol! {
+    #[sol(rpc)]
+    interface IUniV3Pool {
+        function liquidity() external view returns (uint128);
+    }
+}
+
+/// Pick the Uniswap V3 fee tier whose (token_in, token_out) pool has the deepest
+/// in-range liquidity.
+///
+/// The liquidator's built-in swap route hardcodes a single tier via `swap_fee`;
+/// if that tier has **no pool** (e.g. WETH/GHO 0.3%, which does not exist) the
+/// in-contract swap call reverts with no reason and sinks the whole liquidation.
+/// This queries the factory for every tier and returns the deepest-liquidity one.
+/// Falls back to `preferred` if the reads fail or no tier has a pool (in which
+/// case the swap would revert and the pre-flight/sim correctly skips it).
+pub async fn pick_uniswap_v3_fee(
+    rpc_url: &str,
+    token_in: Address,
+    token_out: Address,
+    preferred: u32,
+) -> u32 {
+    let provider = match ProviderBuilder::new().connect(rpc_url).await {
+        Ok(p) => p.erased(),
+        Err(_) => return preferred,
+    };
+    let factory = IUniV3Factory::new(UNI_V3_FACTORY, &provider);
+    let mut best: Option<(u32, u128)> = None;
+    for fee in UNI_V3_FEE_TIERS {
+        let fee24 = match U24::try_from(fee) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        let f_ref = &factory;
+        let pool = match with_rpc_retry("uniV3 getPool", || async move {
+            f_ref.getPool(token_in, token_out, fee24).call().await
+        })
+        .await
+        {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        if pool == Address::ZERO {
+            continue;
+        }
+        let pc = IUniV3Pool::new(pool, &provider);
+        let pc_ref = &pc;
+        // Read as string then parse, so this is agnostic to whether alloy maps
+        // uint128 to a native or a Uint type.
+        let liq: u128 = with_rpc_retry("uniV3 liquidity", || async move {
+            pc_ref.liquidity().call().await
+        })
+        .await
+        .map(|v| v.to_string().parse().unwrap_or(0u128))
+        .unwrap_or(0u128);
+        match best {
+            Some((_, b)) if b >= liq => {}
+            _ => best = Some((fee, liq)),
+        }
+    }
+    match best {
+        Some((fee, liq)) => {
+            if fee != preferred {
+                info!(
+                    "uniV3 fee auto-select {token_in:#x}->{token_out:#x}: tier {fee} (liq={liq}); preferred {preferred} overridden"
+                );
+            }
+            fee
+        }
+        None => {
+            warn!(
+                "uniV3: no pool for {token_in:#x}->{token_out:#x} at any tier; keeping {preferred} \
+                 (built-in swap will revert — this pair needs the 0x/exotic route)"
+            );
+            preferred
+        }
+    }
+}
 
 alloy::sol! {
     #[sol(rpc)]
